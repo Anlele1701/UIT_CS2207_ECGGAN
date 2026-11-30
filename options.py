@@ -41,6 +41,8 @@ class Options(object):
 
         self.batch_size = 128
         self.num_epochs = 150
+        # 下游异常检测模块使用该epoch保存的Generator
+        self.checkpoint_epoch = 100
         self.lr = 0.001
 
         # 设置G的惩罚轮数

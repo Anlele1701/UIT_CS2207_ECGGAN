@@ -445,7 +445,7 @@ class MyGAN():
                     else:
                         self.save_model()
 
-            if epoch in [50, 80, 100, 118]:
+            if epoch in [50, 80, 100, 118] or epoch == self.opt.checkpoint_epoch:
                 model_title = "epoch_{}_".format(epoch)
                 self.save_model(model_title)
 
@@ -487,7 +487,7 @@ class MyGAN():
         if not os.path.exists(self.log_folder):
             os.makedirs(self.log_folder)
             print("create folde: ", self.log_folder)
-        if os.path.exists(os.path.join(self.log_folder, "epoch_100_Generator_model.pkl")):
+        if os.path.exists(os.path.join(self.log_folder, "epoch_{}_Generator_model.pkl".format(self.opt.checkpoint_epoch))):
             print(self.log_folder + " is exists.")
             self.have_trained = True
             return

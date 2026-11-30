@@ -12,8 +12,11 @@ from torch.utils.data import dataloader, TensorDataset
 import matplotlib.pyplot as plt
 
 from netECGClassifier import ECG_Classifier_CNN_CBAM_5000_simple_3CNN, ECG_Classifier_CNN_CBAM_5000, \
-    ECG_Classifier_CNN_CBAM_5000_simple_3CNN_multi_filter, ECG_Classifier_CNN_CBAM_5000_multi_filter, weights_init
+    ECG_Classifier_CNN_CBAM_5000_simple_3CNN_multi_filter, ECG_Classifier_CNN_CBAM_5000_multi_filter, \
+    ECG_Classifier_CNN_CBAM_5000_1lead, weights_init
 from preProcess import ECG_crop
+from options import get_device
+from eval_utils import to_abnormal_label, evaluate_val_test
 
 
 class ecgClassifier():
@@ -34,7 +37,7 @@ class ecgClassifier():
 
         self.dataset = self.opt.dataset
 
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = get_device()
         print(self.device)
 
         self.best_auc = 0
@@ -60,7 +63,10 @@ class ecgClassifier():
 
         self.data_loader = self.load_ECG_matrix_data_from_folder()
 
-        if not self.opt.is_multi_filter:
+        if self.opt.num_leads == 1:
+            # the lead-axis multi filters collapse to a single filter with one lead
+            self.ECG_model = ECG_Classifier_CNN_CBAM_5000_1lead(self.opt)
+        elif not self.opt.is_multi_filter:
             # only CNN
             if self.opt.net_mode == "3CNN":
                 self.ECG_model = ECG_Classifier_CNN_CBAM_5000_simple_3CNN(self.opt)
@@ -120,7 +126,7 @@ class ecgClassifier():
 
     def normalize_12_lead(self, seq):
         if self.opt.normal_mode == "one_lead":
-            for i in range(12):
+            for i in range(self.opt.num_leads):
                 seq[i] = self.normalize(seq[i])
         elif self.opt.normal_mode == "all_lead":
             seq = self.normalize(seq)
@@ -211,14 +217,14 @@ class ecgClassifier():
         val_loader = dataloader.DataLoader(
             dataset=val_dataset,
             batch_size=self.opt.batch_size,
-            shuffle=True,
+            shuffle=False,
             drop_last=False
         )
 
         test_loader = dataloader.DataLoader(
             dataset=test_dataset,
             batch_size=self.opt.batch_size,
-            shuffle=True,
+            shuffle=False,
             drop_last=False
         )
 
@@ -265,7 +271,7 @@ class ecgClassifier():
 
                 error_matrix = []
 
-                for j in range(12):
+                for j in range(self.opt.num_leads):
                     ori_ECG = ori_ECG_list_drop[j]
                     gen_ECG = gen_ECG_list_crop[j]
                     lead_matrix = gen_ECG - ori_ECG
@@ -276,11 +282,10 @@ class ecgClassifier():
             except:
                 print("error!!! ****** ", cnt, raw_data_Y[cnt])
 
-            ECG_matrix_X = np.array(error_matrix_list)
-            print("ECG matrix X shape: ", ECG_matrix_X.shape)
-            ECG_matrix_Y = np.array(label_list)
-            print("ECG matrix Y shape: ", ECG_matrix_Y.shape)
-            print(ECG_matrix_Y)
+        ECG_matrix_X = np.array(error_matrix_list)
+        print("ECG matrix X shape: ", ECG_matrix_X.shape)
+        ECG_matrix_Y = np.array(label_list)
+        print("ECG matrix Y shape: ", ECG_matrix_Y.shape)
 
         np.save(X_path, ECG_matrix_X)
         np.save(Y_path, ECG_matrix_Y)
@@ -343,8 +348,10 @@ class ecgClassifier():
         self.opt.ECG_model_path = ECG_model_path
 
     def train_ECG_Matrix_Classifier_Model(self, isSave=True):
+        # 每个epoch在val/test上预测；最终结果使用val F1最高（并列时val AUC最高）的epoch，避免按test挑选
         print("Starting Training Loop...")
-        start_time = time.time()
+        best = None
+        history = []
         for epoch in range(self.opt.num_epochs):
             epoch_start_time = time.time()
             running_loss = 0.0
@@ -353,7 +360,7 @@ class ecgClassifier():
             torch.set_grad_enabled(True)
             for i, data in enumerate(self.data_loader['train']):
                 X = torch.as_tensor(data[0], dtype=torch.float32)
-                X = X.view(-1, 1, 12, self.opt.ECG_matrix_length)
+                X = X.view(-1, 1, self.opt.num_leads, self.opt.ECG_matrix_length)
 
                 tmp_Y = torch.index_select(data[1], dim=1, index=torch.tensor([0])).view(-1)
                 Y = torch.as_tensor(tmp_Y, dtype=torch.long)
@@ -367,196 +374,66 @@ class ecgClassifier():
 
                 self.optimizer.zero_grad()
                 ECG_loss.backward()
-
                 self.optimizer.step()
 
-                running_loss += ECG_loss
+                running_loss += ECG_loss.item()
 
             self.train_time.append(time.time() - epoch_start_time)
-            time_log_content = "Epoch {}: training time: {:.2f}, Total time: {:.2f}, avg time: {:.2f}" \
-                .format(epoch, self.train_time[epoch], sum(self.train_time), sum(self.train_time) / (epoch + 1))
-            self.f_train_log.write(time_log_content)
-            self.f_train_log.write('\n')
-            loss_log_content = 'Epoch {}: ECG_loss: {}'.format(epoch, running_loss / (i + 1))
-            self.f_train_log.write(loss_log_content)
-            self.f_train_log.write('\n')
 
-            print(time_log_content)
-            print(loss_log_content)
+            val = self.predict(self.data_loader['val'])
+            test = self.predict(self.data_loader['test'])
+            result = evaluate_val_test(val, test)
+            result["epoch"] = epoch
+            result["loss"] = running_loss / (i + 1)
+            history.append(result)
 
-            # get auc、th、f1 for each epoch
-            auc, prec, rec, best_f1, best_thr = self.validate()
-            self.auc_list_val.append(auc)
-            self.F1_list_val.append([best_f1, prec, rec])
-            if auc - self.best_auc > 0.0005:
-                self.best_auc = auc
-                self.prec = prec
-                self.rec = rec
-                self.best_f1 = best_f1
-                self.best_thr = best_thr
-                self.best_epoch = epoch
+            if best is None or (result["val_f1"], result["val_auc"]) > (best[0]["val_f1"], best[0]["val_auc"]):
+                best = (result, val, test)
                 if isSave:
-                    model_title = "train_auc_{:.4f}_".format(self.best_auc)
-                    if self.save_train_model == "iter":
-                        self.save_model(model_title)
-                    else:
-                        self.save_model()
+                    self.save_model("best_val_")
 
-            auc_log_content = "Epoch {}: auc{:.4f} precision {:.4f} recall {:.4f} best_f1 {:.4f} best_threshold {:.4f}, best_auc={:.4f} in epoch{}".format(
-                epoch, auc, prec, rec, best_f1, best_thr, self.best_auc, self.best_epoch)
-
-            self.f_train_log.write(auc_log_content)
-            self.f_train_log.write('\n')
-
-            print(auc_log_content)
-
-            auc, prec, rec, best_f1, best_thr = self.validate('test')
-            self.auc_list_test.append(auc)
-            self.F1_list_test.append([best_f1, prec, rec])
-            if auc - self.best_auc_test > 0.0005:
-                self.best_auc_test = auc
-                self.best_epoch_test = epoch
-                if isSave:
-                    model_title = "test_auc_{:.4f}_".format(self.best_auc_test)
-                    if self.save_train_model == "iter":
-                        self.save_model(model_title)
-                    else:
-                        self.save_model(model_title)
-
-            auc_log_content = "***Test*** Epoch {} : auc{:.4f} precision {:.4f} recall {:.4f} best_f1 {:.4f} best_threshold {:.4f}, best_auc={:.4f} in epoch{}".format(
-                epoch, auc, prec, rec, best_f1, best_thr, self.best_auc_test, self.best_epoch_test)
-
-            self.f_train_log.write(auc_log_content)
-            self.f_train_log.write('\n')
-
-            print(auc_log_content)
-
-            auc, prec, rec, best_f1, best_thr = self.validate('train')
-            self.auc_list_train.append(auc)
-            self.F1_list_train.append([best_f1, prec, rec])
-
-            auc_log_content = "***Train*** Epoch {} : auc{:.4f} precision {:.4f} recall {:.4f} best_f1 {:.4f} best_threshold {:.4f}, best_auc={:.4f} in epoch{}".format(
-                epoch, auc, prec, rec, best_f1, best_thr, self.best_auc_train, self.best_epoch_train)
-
-            self.f_train_log.write(auc_log_content)
-            self.f_train_log.write('\n')
-
-            print(auc_log_content)
-
-            print("Epoch {} LR: {}".format(epoch, self.optimizer.state_dict()['param_groups'][0]['lr']))
+            log_content = "Epoch {}: time {:.1f}s, loss {:.4f}, val auc {:.4f} f1 {:.4f} | test auc {:.4f} f1 {:.4f} " \
+                          "p {:.4f} r {:.4f} | selected epoch {}".format(
+                epoch, self.train_time[-1], result["loss"], result["val_auc"], result["val_f1"], result["test_auc"],
+                result["test_f1"], result["test_precision"], result["test_recall"], best[0]["epoch"])
+            self.f_train_log.write(log_content + '\n')
+            self.f_train_log.flush()
+            print(log_content)
 
         print("End Training.")
-
-        for i in range(len(self.auc_list_val)):
-            tmp_log_content = "epoch {}: val auc {:.4f}, test auc {:.4f}, train auc {:.4f}\n".format(i, self.auc_list_val[i], self.auc_list_test[i], self.auc_list_train[i])
-            self.f_train_log.write(tmp_log_content)
-
-        # 从大到小排序，并且记录下标
-        sorted_nums = sorted(enumerate(self.auc_list_val), key=lambda x: x[1], reverse=True)
-        idx = [i[0] for i in sorted_nums]
-        nums = [i[1] for i in sorted_nums]
-        for item in idx:
-            tmp_log_content = "Result epoch {}: val auc {:.4f}, test auc {:.4f}, train auc {:.4f}\n".format(item, self.auc_list_val[item], self.auc_list_test[item], self.auc_list_train[item])
-            self.f_train_log.write(tmp_log_content)
-
-        sorted_nums = sorted(enumerate(self.auc_list_test), key=lambda x: x[1], reverse=True)
-        idx = [i[0] for i in sorted_nums]
-        nums = [i[1] for i in sorted_nums]
-        for item in idx:
-            tmp_log_content = "sorted test auc epoch {}: {:.4f}\n".format(item, self.auc_list_test[item])
-            self.f_train_log.write(tmp_log_content)
-
-        sorted_nums = sorted(enumerate(self.auc_list_train), key=lambda x: x[1], reverse=True)
-        idx = [i[0] for i in sorted_nums]
-        nums = [i[1] for i in sorted_nums]
-        for item in idx:
-            tmp_log_content = "sorted train auc epoch {}: {:.4f}\n".format(item, self.auc_list_train[item])
-            self.f_train_log.write(tmp_log_content)
-
-        # 对F1从大到小排序，并且记录下标
-        sorted_nums = sorted(enumerate(self.F1_list_val), key=lambda x: x[1], reverse=True)
-        F1_idx = [i[0] for i in sorted_nums]
-        nums = [i[1] for i in sorted_nums]
-        for item in F1_idx:
-            tmp_log_content = "F1 Result epoch {}: Val F1 {:.4f}, p {:.4f}, r {:.4f}, auc {:.4f}, sorted Test F1 {:.4f}, " \
-                              "p {:.4f}, r {:.4f}, auc {:.4f}, Train F1 {:.4f}\n".format(item,
-                                                                                         self.F1_list_val[item][0],
-                                                                                         self.F1_list_val[item][1],
-                                                                                         self.F1_list_val[item][2],
-                                                                                         self.auc_list_val[item],
-                                                                                         self.F1_list_test[item][0],
-                                                                                         self.F1_list_test[item][1],
-                                                                                         self.F1_list_test[item][2],
-                                                                                         self.auc_list_test[item],
-                                                                                         self.F1_list_train[
-                                                                                             item][0])
-            self.f_train_log.write(tmp_log_content)
-
+        self.f_train_log.write("Selected epoch (by val F1): {}\n".format(best[0]))
         self.f_train_log.close()
 
-        x_axix = list(range(self.opt.num_epochs))
-        plt.ylim(0.5, 1)
+        plt.figure()
         plt.title('AUC Result')
-        plt.plot(x_axix, self.auc_list_train, color='green', label='train auc')
-        plt.plot(x_axix, self.auc_list_val, color='red', label='val auc')
-        plt.plot(x_axix, self.auc_list_test, color='blue', label='test auc')
+        plt.plot([h["val_auc"] for h in history], color='red', label='val auc')
+        plt.plot([h["test_auc"] for h in history], color='blue', label='test auc')
         plt.legend()
-
         plt.xlabel('epoch')
         plt.ylabel('AUC')
         plt.savefig(os.path.join(self.log_folder, "AUC.jpg"))
-        plt.show()
         plt.close()
 
-        return F1_idx, self.F1_list_val, self.F1_list_test, self.F1_list_train, self.auc_list_val, self.auc_list_test, self.auc_list_train
-
-    def validate(self, dataset='val'):
-        y, y_pred = self.predict(self.data_loader[dataset])
-        auc = metrics.roc_auc_score(y, y_pred)
-
-        precs, recs, thrs = metrics.precision_recall_curve(y, y_pred)
-
-        f1s = 2 * precs * recs / (precs + recs)
-        f1s = f1s[:-1]
-        thrs = thrs[~np.isnan(f1s)]
-        f1s = f1s[~np.isnan(f1s)]
-
-        prec = precs[np.argmax(f1s)]
-        rec = recs[np.argmax(f1s)]
-        best_f1 = np.max(f1s)
-        best_thr = thrs[np.argmax(f1s)]
-
-        return auc, prec, rec, best_f1, best_thr
+        return best[0], best[1], best[2], history
 
     def predict(self, data_loader):
-        print("predicting")
+        # 返回异常类(class 0)的softmax概率作为异常分数，label 1 = abnormal
         self.ECG_model.eval()
-        torch.set_grad_enabled(False)
+        scores, normal_flags, class_ids, file_ids = [], [], [], []
         with torch.no_grad():
-            y_labels = torch.zeros(size=(len(data_loader.dataset),), dtype=torch.long, device=self.device)
-            y_pred = torch.zeros(size=(len(data_loader.dataset),), dtype=torch.long, device=self.device)
-
-            for i, data in enumerate(data_loader, 0):
+            for data in data_loader:
                 X = torch.as_tensor(data[0], dtype=torch.float32, device=self.device)
-                X = X.view(-1, 1, 12, self.opt.ECG_matrix_length)
-
-                tmp_Y = torch.index_select(data[1], dim=1, index=torch.tensor([0])).view(-1)
-                Y = torch.as_tensor(tmp_Y, dtype=torch.long)
-
+                X = X.view(-1, 1, self.opt.num_leads, self.opt.ECG_matrix_length)
                 outputs = self.ECG_model(X)
+                scores.append(outputs[:, 0].detach().cpu().numpy())
+                normal_flags.append(data[1][:, 0].numpy())
+                class_ids.append(data[1][:, 1].numpy())
+                file_ids.append(data[1][:, 2].numpy())
 
-                y_labels[i * self.opt.batch_size: i * self.opt.batch_size + Y.shape[0]] = Y
+        return {
+            "score": np.concatenate(scores),
+            "label": to_abnormal_label(np.concatenate(normal_flags)),
+            "class_id": np.concatenate(class_ids),
+            "file_id": np.concatenate(file_ids),
+        }
 
-                for index in range(Y.shape[0]):
-                    # print(outputs[index])
-                    if outputs[index][0] > outputs[index][1]:
-                        # abnormal class
-                        y_pred[i * self.opt.batch_size + index] = 0
-                    else:
-                        # normal class
-                        y_pred[i * self.opt.batch_size + index] = 1
-
-            y = y_labels.cpu().numpy()
-            y_pred = y_pred.cpu().numpy()
-
-        return y, y_pred
