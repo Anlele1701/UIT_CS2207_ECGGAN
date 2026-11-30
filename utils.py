@@ -21,6 +21,9 @@ def class_id_to_class_name(class_id=1):
 def read_mat(file_path, dataset="CPSC"):
     if dataset == "CPSC":
         data_raw = scio.loadmat(file_path)
+        if 'val' in data_raw:
+            # PhysioNet/CinC 2020 WFDB copy of CPSC 2018: int16 with gain 1000/mV
+            return data_raw['val'].astype(np.float64) / 1000.0, None
         data_mat = data_raw['ECG'][0][0]
         # 读取性别
         sex = 0

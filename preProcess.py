@@ -363,12 +363,9 @@ def get_Beat_Generate_dataset_Extract_beat_and_lead_label_from_npdata(dataset_fo
         print(str(os.path.join(dataset_folder, "normal_beat_Generate_lead_list_X.npy")) + " exists")
 
 
-def read_CPSC_ECG_data_from_folder():
-    # 构造整个CPSC数据的X和Y，并按照Stratified Sampling划分10折
-    # 根据normal_csvPath读取noise lead < 2的Normal ECG和Abnormal ECG，构造X、Y
-    # X：n * 12 * 5000
-    # Y：n * 4 ([0/1, class id, file id, folder id])
-
+def select_CPSC_records():
+    # 选择参与实验的CPSC记录：noise lead <= 2的Normal ECG，以及按类别均衡的Abnormal ECG
+    # 记录列表来自reference.csv（排序后打乱），因此结果与raw_ECGdata中实际存在的文件无关
     Y_list = [[], [], [], [], [], [], [], [], [], [], []]
 
     normal_csvPath = "./dataset/CPSC/normal_artificial.csv"
@@ -398,22 +395,21 @@ def read_CPSC_ECG_data_from_folder():
 
     label_dict = {}
     for item in label_reader:
+        if item[0] == 'Recording':
+            continue
         label_dict[item[0]] = item[1]
         # normal_recordingList.append(item[0])
     # print("label num: ", len(label_dict))
     # print(label_dict)
 
-    CPSC_data_TrainSet = "./dataset/CPSC/raw_ECGdata"
-    files = os.listdir(CPSC_data_TrainSet)
+    files = sorted(label_dict.keys())
     random.seed(2022)
     random.shuffle(files) # 打乱顺序
 
     cnt = 1
     normal_ECG_cnt = 0
     abnormal_ECG_cnt = 0
-    for item in files:
-        filename = item.split('.')[0]
-        # print("recording cnt: {}, {}".format(cnt, int(filename[1:])))
+    for filename in files:
         cnt += 1
         tmp_label = int(label_dict[filename])
 
@@ -435,7 +431,15 @@ def read_CPSC_ECG_data_from_folder():
             abnormal_ECG_cnt += 1
 
     print("class cnt: ", class_cnt_list)
-    # print(Y_list[2])
+    return Y_list
+
+
+def read_CPSC_ECG_data_from_folder():
+    # 构造整个CPSC数据的X和Y，并按照Stratified Sampling划分10折
+    # X：n * 12 * 5000
+    # Y：n * 4 ([0/1, class id, file id, folder id])
+    Y_list = select_CPSC_records()
+    CPSC_data_TrainSet = "./dataset/CPSC/raw_ECGdata"
 
     X = []
     Y = []
@@ -690,10 +694,18 @@ def mix_CPSC_AIWIN_abnormal_from_CPSC_AIWIN():
 
 if __name__ == '__main__':
 
-    X, Y = read_CPSC_ECG_data_from_folder()
-    split_data_and_save(X, Y, dataset='CPSC')
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--datasets", type=str, nargs="+", default=["CPSC"])  # CPSC, AIWIN, Mixed-set
+    args = parser.parse_args()
 
-    X, Y = read_AIWIN_ECG_data_from_folder()
-    split_data_and_save(X, Y, dataset='AIWIN')
+    if "CPSC" in args.datasets:
+        X, Y = read_CPSC_ECG_data_from_folder()
+        split_data_and_save(X, Y, dataset='CPSC')
 
-    mix_CPSC_AIWIN_abnormal_from_CPSC_AIWIN()
+    if "AIWIN" in args.datasets:
+        X, Y = read_AIWIN_ECG_data_from_folder()
+        split_data_and_save(X, Y, dataset='AIWIN')
+
+    if "Mixed-set" in args.datasets:
+        mix_CPSC_AIWIN_abnormal_from_CPSC_AIWIN()
