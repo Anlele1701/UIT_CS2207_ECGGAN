@@ -124,6 +124,65 @@ class ECG_Classifier_CNN_CBAM_5000(nn.Module):
         return y
 
 
+class ECG_Classifier_CNN_CBAM_5000_1lead(nn.Module):
+    # 与ECG_Classifier_CNN_CBAM_5000相同的时间轴卷积核与步长，导联轴高度为1
+    def __init__(self, opt):
+        super(ECG_Classifier_CNN_CBAM_5000_1lead, self).__init__()
+        self.opt = opt
+
+        self.conv = nn.Sequential(
+            # input 1 * 1 * 5000
+            nn.Conv2d(self.opt.input_channel, 8, (1, 40), (1, 4), bias=False),
+            nn.Dropout(self.opt.dropout_ratio),
+            nn.BatchNorm2d(8),
+            nn.ReLU(True),
+
+            # 8 * 1 * 1241
+            nn.Conv2d(8, 32, (1, 37), (1, 4), bias=False),
+            nn.Dropout(self.opt.dropout_ratio),
+            nn.BatchNorm2d(32),
+            nn.ReLU(True),
+
+            # 32 * 1 * 302
+            nn.Conv2d(32, 128, (1, 26), (1, 4), bias=False),
+            nn.Dropout(self.opt.dropout_ratio),
+            nn.BatchNorm2d(128),
+            nn.ReLU(True),
+
+            # 128 * 1 * 70
+            nn.Conv2d(128, 256, (1, 16), (1, 2), bias=False),
+            nn.Dropout(self.opt.dropout_ratio),
+            nn.BatchNorm2d(256),
+            nn.ReLU(True),
+
+            # 256 * 1 * 28
+            nn.Conv2d(256, 512, (1, 4), (1, 2), bias=False),
+            nn.Dropout(self.opt.dropout_ratio),
+            nn.BatchNorm2d(512),
+            nn.ReLU(True),
+            # 512 * 1 * 13
+        )
+
+        self.cbam = CBAM(channel=512)
+
+        self.linear = nn.Sequential(
+            nn.Linear(
+                in_features=512 * 1 * 13,
+                out_features=2
+            ),
+            nn.Softmax(dim=1)
+        )
+
+    def forward(self, x):
+        x = self.conv(x)
+        if self.opt.is_CBAM:
+            x = self.cbam(x)
+        x = x.view(-1, 512 * 1 * 13)
+        y = self.linear(x)
+
+        return y
+
+
 class ECG_Classifier_CNN_CBAM_5000_multi_filter(nn.Module):
     def __init__(self, opt):
         super(ECG_Classifier_CNN_CBAM_5000_multi_filter, self).__init__()

@@ -115,7 +115,8 @@ def get_index_from_recording_12_lead(ECG_list, noise_leadID_list=None):
     beat_split_index = []
     beat_padding_index = []
     ECG_ll, ECG_rr = 0, 0
-    for i in range(12):
+    num_leads = len(ECG_list)
+    for i in range(num_leads):
         # print("test lead:", i)
         if noise_leadID_list is not None and (i + 1) in noise_leadID_list:
             # ID为i+1的导联为noise lead，要跳过
@@ -128,13 +129,13 @@ def get_index_from_recording_12_lead(ECG_list, noise_leadID_list=None):
             best_lead_id = i
             break
         else:
-            if best_lead_id == -1 and i == 11:
+            if best_lead_id == -1 and i == num_leads - 1:
                 if noise_leadID_list is None:
                     beat_list_length, beat_split_index, beat_padding_index, ECG_ll, ECG_rr = get_beat_from_recording(
                         ECG_list[0], isShow=False,
                         isPrintSize=False)
                 else:
-                    for tmp in range(12):
+                    for tmp in range(num_leads):
                         if (tmp + 1) not in noise_leadID_list:
                             beat_list_length, beat_split_index, beat_padding_index, ECG_ll, ECG_rr = get_beat_from_recording(
                                 ECG_list[tmp], isShow=False,
@@ -182,8 +183,9 @@ def beat_crop(beat_data):
 
 
 def ECG_crop(ECG_data, avg_length=5000):
+    num_leads = len(ECG_data)
     try:
-        for i in range(12):
+        for i in range(num_leads):
             ECG_data[i] = ECG_data[i].numpy()
     except:
         pass
@@ -198,32 +200,23 @@ def ECG_crop(ECG_data, avg_length=5000):
     if ori_length == avg_length:
         return ECG_data
     elif ori_length < avg_length:
-        new_ECG_data = None
+        new_ECG_data = []
         ll = int((avg_length - ori_length) / 2)
         rr = avg_length - ori_length - ll
-        for lead_index in range(0, 12):
+        for lead_index in range(num_leads):
             tmp_ECG_lead = ECG_data[lead_index]
             for i in range(ll):
                 tmp_ECG_lead = np.insert(tmp_ECG_lead, 0, tmp_ECG_lead[0])
             for i in range(rr):
                 tmp_ECG_lead = np.insert(tmp_ECG_lead, -1, tmp_ECG_lead[-1])
-
-            if new_ECG_data is None:
-                new_ECG_data = tmp_ECG_lead
-            else:
-                new_ECG_data = np.vstack((new_ECG_data, tmp_ECG_lead))
+            new_ECG_data.append(tmp_ECG_lead)
     else:
         center_index = int(ori_length / 2)
-        new_ECG_data = None
-        for lead_index in range(0, 12):
+        new_ECG_data = []
+        for lead_index in range(num_leads):
+            new_ECG_data.append(ECG_data[lead_index][center_index - avg_length_half: center_index + avg_length_half])
 
-            if new_ECG_data is None:
-                new_ECG_data = ECG_data[lead_index][center_index - avg_length_half: center_index + avg_length_half]
-            else:
-                new_ECG_data = np.vstack((new_ECG_data,
-                                          ECG_data[lead_index][center_index - avg_length_half: center_index + avg_length_half]))
-
-    return new_ECG_data
+    return np.array(new_ECG_data)
 
 
 # 滤波器
@@ -264,8 +257,9 @@ def get_Beat_Generate_dataset_Extract_beat_and_lead_label_from_npdata(dataset_fo
         abnormal_ECG_X_data = ECG_X_data[np.where(ECG_Y_data[:, 0] == 0)]
         abnormal_ECG_Y_data = ECG_Y_data[np.where(ECG_Y_data[:, 0] == 0)]
 
-        normal_beat_lead_list = [[], [], [], [], [], [], [], [], [], [], [], []]
-        normal_y_data = [[], [], [], [], [], [], [], [], [], [], [], []]
+        num_leads = ECG_X_data.shape[1]
+        normal_beat_lead_list = [[] for _ in range(num_leads)]
+        normal_y_data = [[] for _ in range(num_leads)]
         cnt = 0
         for ECG_leadList in normal_ECG_X_data:
             print(cnt, normal_ECG_Y_data[cnt])
@@ -274,7 +268,7 @@ def get_Beat_Generate_dataset_Extract_beat_and_lead_label_from_npdata(dataset_fo
                 beat_cnt = []
                 beat_split_index, beat_padding_index, ECG_ll, ECG_rr = get_index_from_recording_12_lead(ECG_leadList, noise_leadID_list=None)
 
-                for lead_index in range(12):
+                for lead_index in range(num_leads):
                     tmp_x = get_beat_from_recording_by_index(ECG_leadList[lead_index], beat_split_index)
 
                     beat_cnt.append(len(tmp_x))
@@ -290,7 +284,7 @@ def get_Beat_Generate_dataset_Extract_beat_and_lead_label_from_npdata(dataset_fo
 
         max_num = 0
 
-        for i in range(12):
+        for i in range(num_leads):
             print("lead:{}: \n".format(i + 1), len(normal_beat_lead_list), len(normal_beat_lead_list[i]),
                   len(normal_beat_lead_list[i][0]))
             if max_num < len(normal_beat_lead_list[i]):
@@ -300,7 +294,7 @@ def get_Beat_Generate_dataset_Extract_beat_and_lead_label_from_npdata(dataset_fo
         print("normal beat max lead num: ", max_num)
 
         # 均衡各导联Beat数量
-        for i in range(12):
+        for i in range(num_leads):
             diff_num = max_num - len(normal_beat_lead_list[i])
             for j in range(diff_num):
                 # 在当前导联所有beat下标中随机采样，直接复制，进行补充
@@ -308,9 +302,9 @@ def get_Beat_Generate_dataset_Extract_beat_and_lead_label_from_npdata(dataset_fo
                 normal_beat_lead_list[i].append(normal_beat_lead_list[i][random_index])
                 normal_y_data[i].append(normal_y_data[i][random_index])
 
-        abnormal_beat_lead_list = [[], [], [], [], [], [], [], [], [], [], [], []]
-        abnormal_y_data = [[], [], [], [], [], [], [], [], [], [], [], []]
-        abnormal_beat_cnt = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        abnormal_beat_lead_list = [[] for _ in range(num_leads)]
+        abnormal_y_data = [[] for _ in range(num_leads)]
+        abnormal_beat_cnt = [0] * num_leads
         cnt = 0
         for ECG_leadList in abnormal_ECG_X_data:
             print(cnt, abnormal_ECG_Y_data[cnt])
@@ -319,7 +313,7 @@ def get_Beat_Generate_dataset_Extract_beat_and_lead_label_from_npdata(dataset_fo
 
                 beat_split_index, beat_padding_index, ECG_ll, ECG_rr = get_index_from_recording_12_lead(ECG_leadList, noise_leadID_list=None)
 
-                for lead_index in range(12):
+                for lead_index in range(num_leads):
                     tmp_x = get_beat_from_recording_by_index(ECG_leadList[lead_index], beat_split_index)
 
                     for j in range(len(tmp_x)):
@@ -338,7 +332,7 @@ def get_Beat_Generate_dataset_Extract_beat_and_lead_label_from_npdata(dataset_fo
             cnt += 1
 
         # 均衡各abnormal导联Beat数量
-        for i in range(12):
+        for i in range(num_leads):
             diff_num = max(abnormal_beat_cnt) - len(abnormal_beat_lead_list[i])
             if diff_num > 0:
                 for j in range(diff_num):
@@ -347,7 +341,7 @@ def get_Beat_Generate_dataset_Extract_beat_and_lead_label_from_npdata(dataset_fo
                     abnormal_beat_lead_list[i].append(abnormal_beat_lead_list[i][random_index])
                     abnormal_y_data[i].append(abnormal_y_data[i][random_index])
 
-        for i in range(12):
+        for i in range(num_leads):
             print("Normal lead:{}: \n".format(i + 1), len(normal_beat_lead_list), len(normal_beat_lead_list[i]),
                   len(normal_beat_lead_list[i][0]))
             print("Abnormal lead:{}: \n".format(i + 1), len(abnormal_beat_lead_list), len(abnormal_beat_lead_list[i]),

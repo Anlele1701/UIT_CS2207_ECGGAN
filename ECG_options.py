@@ -34,6 +34,7 @@ class ECG_Options(object):
         self.beat_gen_normalize_mode = "no_normal"
 
         self.input_channel = 1
+        self.num_leads = 12
 
         self.dataset = "CPSC"
 
