@@ -1,3 +1,14 @@
+import torch
+
+
+def get_device():
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
 class Options(object):
     def __init__(self):
         self.dataset_folder = None
@@ -13,7 +24,7 @@ class Options(object):
         self.preprocess = "max_min"
 
         self.random_state = 2022
-        self.ngpu = 2
+        self.ngpu = 1
 
         self.model_mode = "CGAN"
         self.model_index = "100"

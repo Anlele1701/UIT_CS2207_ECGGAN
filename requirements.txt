@@ -1,0 +1,11 @@
+torch>=2.2
+numpy<2
+scipy
+scikit-learn
+matplotlib
+pandas
+statsmodels
+heartpy==1.2.7
+setuptools<81
+wfdb
+tabulate
