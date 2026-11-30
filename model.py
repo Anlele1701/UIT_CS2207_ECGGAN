@@ -349,8 +349,9 @@ class MyGAN():
                 D_real, D_real_feature = self.D(X, lead_label)
                 D_real_loss = self.bce_criterion(D_real, self.real_labels)
 
-                # Train fake
-                fake_imgs, G_fake_feature = self.G(X, lead_label)
+                # Train fake (G gradients from the D step are discarded by G_optim.zero_grad, so skip them)
+                with torch.no_grad():
+                    fake_imgs, G_fake_feature = self.G(X, lead_label)
 
                 D_fake, D_fake_feature = self.D(fake_imgs, lead_label)
                 D_fake_loss = self.bce_criterion(D_fake, self.fake_labels)
@@ -362,6 +363,9 @@ class MyGAN():
                 # ------ train G -------
                 if (i + 1) % self.opt.n_critic == 0:
                     self.G_optim.zero_grad()
+                    # D is not updated in the G step; its weight gradients are zeroed before the next D step
+                    for parm in self.D.parameters():
+                        parm.requires_grad_(False)
 
                     gen_imgs, G_fake_feature = self.G(X, lead_label)
                     D_fake, D_fake_feature = self.D(gen_imgs, lead_label)
@@ -372,7 +376,8 @@ class MyGAN():
                     G_gen_loss = self.mse_criterion(gen_imgs, X)
 
                     # feature loss
-                    D_real, D_real_feature = self.D(X, lead_label)
+                    with torch.no_grad():
+                        D_real, D_real_feature = self.D(X, lead_label)
                     G_feature_loss = self.mse_criterion(G_fake_feature, D_real_feature)
                     # G_feature_loss = self.mse_criterion(D_fake_feature, D_real_feature)
 
@@ -388,6 +393,8 @@ class MyGAN():
 
                     G_loss.backward()
                     self.G_optim.step()
+                    for parm in self.D.parameters():
+                        parm.requires_grad_(True)
                     G_loss_run += G_loss.item()
 
                 D_loss_run += D_loss.item()
