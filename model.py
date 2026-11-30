@@ -15,6 +15,7 @@ from torch.utils.data import dataloader, TensorDataset
 from net import weights_init, Generator_CGAN, Discriminator_CGAN
 from preProcess import get_beat_from_recording_by_index, get_index_from_recording_12_lead
 from utils import read_mat, beats_show, show_heat_from_beat
+from options import get_device
 
 
 class MyGAN():
@@ -31,11 +32,11 @@ class MyGAN():
         self.save_train_model = "iter"
         self.f_train_log = None
         print("ECG Gen Model mode:{}, dataset:{}".format(mode, self.traindata))
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = get_device()
 
         # 初始化CGAN训练时lead_label的one hot编码
-        self.lead_label_1hots = torch.zeros(12, 12, self.opt.beat_size)
-        for i in range(12):
+        self.lead_label_1hots = torch.zeros(self.opt.num_leads, self.opt.num_leads, self.opt.beat_size)
+        for i in range(self.opt.num_leads):
             self.lead_label_1hots[i][i] = torch.ones(self.opt.beat_size)
         self.lead_label_1hots = self.lead_label_1hots.to(self.device)
 
@@ -133,7 +134,7 @@ class MyGAN():
         print("np_abnormal_DataSet_Y:", np_abnormal_DataSet_Y.shape)
 
         # 构造12导联beat数据，同时构造对应beat所在导联的lead label
-        for i in range(12):
+        for i in range(self.opt.num_leads):
             print("loda lead {}: {}".format(i + 1, np_normal_DataSet_X[i].shape))
             tmp_normal_X = np.array(np_normal_DataSet_X[i]).reshape((-1, self.opt.nc, self.opt.beat_size))
 
@@ -349,8 +350,9 @@ class MyGAN():
                 D_real, D_real_feature = self.D(X, lead_label)
                 D_real_loss = self.bce_criterion(D_real, self.real_labels)
 
-                # Train fake
-                fake_imgs, G_fake_feature = self.G(X, lead_label)
+                # Train fake (G gradients from the D step are discarded by G_optim.zero_grad, so skip them)
+                with torch.no_grad():
+                    fake_imgs, G_fake_feature = self.G(X, lead_label)
 
                 D_fake, D_fake_feature = self.D(fake_imgs, lead_label)
                 D_fake_loss = self.bce_criterion(D_fake, self.fake_labels)
@@ -362,6 +364,9 @@ class MyGAN():
                 # ------ train G -------
                 if (i + 1) % self.opt.n_critic == 0:
                     self.G_optim.zero_grad()
+                    # D is not updated in the G step; its weight gradients are zeroed before the next D step
+                    for parm in self.D.parameters():
+                        parm.requires_grad_(False)
 
                     gen_imgs, G_fake_feature = self.G(X, lead_label)
                     D_fake, D_fake_feature = self.D(gen_imgs, lead_label)
@@ -372,7 +377,8 @@ class MyGAN():
                     G_gen_loss = self.mse_criterion(gen_imgs, X)
 
                     # feature loss
-                    D_real, D_real_feature = self.D(X, lead_label)
+                    with torch.no_grad():
+                        D_real, D_real_feature = self.D(X, lead_label)
                     G_feature_loss = self.mse_criterion(G_fake_feature, D_real_feature)
                     # G_feature_loss = self.mse_criterion(D_fake_feature, D_real_feature)
 
@@ -388,6 +394,8 @@ class MyGAN():
 
                     G_loss.backward()
                     self.G_optim.step()
+                    for parm in self.D.parameters():
+                        parm.requires_grad_(True)
                     G_loss_run += G_loss.item()
 
                 D_loss_run += D_loss.item()
@@ -437,7 +445,7 @@ class MyGAN():
                     else:
                         self.save_model()
 
-            if epoch in [50, 80, 100, 118]:
+            if epoch in [50, 80, 100, 118] or epoch == self.opt.checkpoint_epoch:
                 model_title = "epoch_{}_".format(epoch)
                 self.save_model(model_title)
 
@@ -479,7 +487,7 @@ class MyGAN():
         if not os.path.exists(self.log_folder):
             os.makedirs(self.log_folder)
             print("create folde: ", self.log_folder)
-        if os.path.exists(os.path.join(self.log_folder, "epoch_100_Generator_model.pkl")):
+        if os.path.exists(os.path.join(self.log_folder, "epoch_{}_Generator_model.pkl".format(self.opt.checkpoint_epoch))):
             print(self.log_folder + " is exists.")
             self.have_trained = True
             return
@@ -623,7 +631,7 @@ class MyGAN():
             model_path = self.opt.G_model_path
 
         print("load CGAN model:", model_path)
-        return torch.load(model_path).to(self.device)
+        return torch.load(model_path, map_location=self.device, weights_only=False).to(self.device)
 
     def gen_ECG_item(self, data=None, index=None, isShow=False, de_baseline=False, isLoss=False, beat_gen_normalize_mode="no_normal"):
         # de_baseline：代表是否减去基线数值，False使用原始数值，True减去基线数值
@@ -641,9 +649,9 @@ class MyGAN():
 
                 plt.figure(figsize=(10, 15))
 
-                for i in range(12):
+                for i in range(self.opt.num_leads):
                     # plt.ylim(-1, 1)
-                    plt.subplot(12, 1, i + 1)
+                    plt.subplot(self.opt.num_leads, 1, i + 1)
                     plt.plot(ECG_leadList[i])
                     # plt.title("lead:" + str(i + 1))
 
@@ -670,7 +678,7 @@ class MyGAN():
         if beat_gen_normalize_mode == "Beat_normal":
             # 对切割处理的每个Beat归一化操作
             # ori_data_x = gen_data_x
-            for i in range(12):
+            for i in range(self.opt.num_leads):
                 data_x[i] = torch.squeeze(data_x[i])
                 # 减去了baseline，会让归一化之后的ECG有所偏移
                 # print(data_x[i].shape, np.max(data_x[i].numpy()), np.min(data_x[i].numpy()))
@@ -684,7 +692,7 @@ class MyGAN():
             # print("ori_baseline_value_list: ", ori_baseline_value_list)
 
             ori_ECG_list = []
-            for i in range(12):
+            for i in range(self.opt.num_leads):
                 ori_ECG_list.append(torch.from_numpy(ECG_leadList[i][ECG_ll:ECG_rr]))
                 # if type(ECG_leadList) == "np.ndarray":
                 #     ori_ECG_list.append(torch.from_numpy(ECG_leadList[i][ECG_ll:ECG_rr]))
@@ -704,7 +712,7 @@ class MyGAN():
 
         if de_baseline:
             # 统一减去基线数值
-            for i in range(12):
+            for i in range(self.opt.num_leads):
                 for j in range(ori_ECG_list[i].shape[0]):
                     ori_ECG_list[i][j] -= ori_baseline_value_list[i]
                     gen_ECG_list[i][j] -= gen_baseline_value_list[i]
@@ -715,20 +723,20 @@ class MyGAN():
 
             plt.figure(figsize=(10, 15))
             title = "gen ECG"
-            for i in range(12):
+            for i in range(self.opt.num_leads):
                 # plt.ylim(-1, 1)
-                plt.subplot(12, 1, i + 1)
+                plt.subplot(self.opt.num_leads, 1, i + 1)
                 plt.plot(gen_ECG_list[i])
                 # plt.title("lead:" + str(i + 1))
 
             plt.suptitle(title)
             plt.show()
 
-            for i in range(12):
+            for i in range(self.opt.num_leads):
                 if True:
                     show_heat_from_beat(ori_ECG_list[i].view(1, -1), gen_ECG_list[i].view(1, -1), isShow=True)
 
-            for i in range(12):
+            for i in range(self.opt.num_leads):
                 # print(gen_ECG_list[i].shape)
                 plt.figure(figsize=(12, 4))
                 plt.subplot(2, 1, 1)
@@ -752,7 +760,7 @@ class MyGAN():
 
         beat_split_index, beat_padding_index, ECG_ll, ECG_rr = get_index_from_recording_12_lead(ECG_leadList)
 
-        for i in range(12):
+        for i in range(self.opt.num_leads):
             ECG_list_x = []
             ECG_list_y = []
             tmp_x = get_beat_from_recording_by_index(ECG_leadList[i], beat_split_index, isShow=False)
@@ -766,7 +774,7 @@ class MyGAN():
             data_x.append(np.array(ECG_list_x).reshape((-1, self.opt.nc, self.opt.beat_size)))
             data_y.append(np.array(ECG_list_y))
 
-        for i in range(12):
+        for i in range(self.opt.num_leads):
             if beat_gen_normalize_mode == "Beat_normal":
                 for j in range(data_x[i].shape[0]):
                     for k in range(self.opt.nc):
@@ -794,7 +802,7 @@ class MyGAN():
         tmp_real_labels = torch.ones(beat_num_lead, 1, device=self.device)
         tmp_fake_labels = torch.zeros(beat_num_lead, 1, device=self.device)
 
-        for i in range(12):
+        for i in range(self.opt.num_leads):
             X = data_x[i].to(self.device)
             Y = data_y[i].to(self.device)
 
@@ -837,7 +845,7 @@ class MyGAN():
     def beat_de_crop(self, gen_beatlist, beat_padding_index):
         # 根据beat_padding_index对生成的长度为500的beat进行反裁剪
         new_beatlist = []
-        for i in range(12):
+        for i in range(self.opt.num_leads):
             beats = gen_beatlist[i]
             tmp_beats = []
             for j in range(len(beats)):
@@ -877,7 +885,7 @@ class MyGAN():
         baseline_value_list = []
         if split_index is None:
 
-            for i in range(12):
+            for i in range(self.opt.num_leads):
                 tmp_baseline_value = 0
                 for j in range(len(data[i])):
                     # print(type(data[i][j]), data[i][j].shape)
@@ -892,7 +900,7 @@ class MyGAN():
                 # print("tmp: ", tmp_baseline_value)
                 baseline_value_list.append(tmp_baseline_value)
         else:
-            for i in range(12):
+            for i in range(self.opt.num_leads):
                 tmp_baseline_value = 0
                 for j in range(len(split_index)):
                     tmp_baseline_value += (data[i][split_index[j][0]] + data[i][split_index[j][1]])

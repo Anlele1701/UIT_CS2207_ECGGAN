@@ -1,3 +1,14 @@
+import torch
+
+
+def get_device():
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
 class Options(object):
     def __init__(self):
         self.dataset_folder = None
@@ -13,7 +24,7 @@ class Options(object):
         self.preprocess = "max_min"
 
         self.random_state = 2022
-        self.ngpu = 2
+        self.ngpu = 1
 
         self.model_mode = "CGAN"
         self.model_index = "100"
@@ -30,6 +41,8 @@ class Options(object):
 
         self.batch_size = 128
         self.num_epochs = 150
+        # 下游异常检测模块使用该epoch保存的Generator
+        self.checkpoint_epoch = 100
         self.lr = 0.001
 
         # 设置G的惩罚轮数

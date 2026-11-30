@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+.DS_Store
+dataset/*/raw_ECGdata/
+experiment/
+results_smoke/
+logs/
